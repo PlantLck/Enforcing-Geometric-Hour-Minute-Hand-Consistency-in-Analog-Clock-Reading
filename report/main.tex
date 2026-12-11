@@ -1,0 +1,520 @@
+\documentclass[11pt,twocolumn,letterpaper]{article}
+% Layout chosen to match the CVPR-style proposal (two columns, Times, numbered sections).
+\usepackage[top=1in,bottom=1in,left=0.8in,right=0.8in,columnsep=0.3in]{geometry}
+\usepackage{times}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xcolor}
+\usepackage{titlesec}
+\usepackage{caption}
+\captionsetup{font=small,labelfont=bf}
+\usepackage{xspace}
+\newcommand{\etal}{\emph{et al.}\xspace}
+\titleformat{\section}{\large\bfseries}{\thesection.}{0.5em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection.}{0.5em}{}
+\titlespacing*{\section}{0pt}{12pt}{6pt}
+\titlespacing*{\subsection}{0pt}{8pt}{4pt}
+
+% ---------------------------------------------------------------- key numbers (edit in one place)
+\newcommand{\geoAll}{37.0}      % algorithmic reader, all 4,470 benchmark images
+\newcommand{\geoCOCO}{39.2}
+\newcommand{\geoOI}{37.4}
+\newcommand{\geoCM}{33.2}
+\newcommand{\geoBoth}{45.5}     % both true hands among candidates
+\newcommand{\geoFrontal}{46.6}  % frontal dials (axis ratio > 0.9)
+\newcommand{\clsFrontal}{82.2}
+\newcommand{\cleanGeo}{50.9}   % filled from results/efficiency/clean_subset.csv
+\newcommand{\cleanCls}{84.6}
+\newcommand{\cleanN}{324}
+\newcommand{\msGeo}{64}         % filled from results/efficiency/latency.csv
+\newcommand{\msClsCPU}{179}
+\newcommand{\msClsGPU}{13}
+
+\title{\vspace{-0.4in}\bf Enforcing Geometric Hour--Minute Hand Consistency\\ in Analog Clock Reading\\[2pt]\large Final Report}
+\author{Max Locke \qquad Maxwell Spalding\\
+Missouri University of Science and Technology\\
+CS 5404: Introduction to Computer Vision}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent Reading an analog clock is a fine-grained geometric task: the time is fully determined by two
+angles, and the hour hand must always agree with the minute hand. We reproduce \emph{It's About
+Time}~\cite{yang2022}, a detector + spatial transformer + 720-way classifier that reads real clocks, and
+study where it fails and whether explicit geometry can help. Three findings stand out. (i) The model's
+reported 18.54\% on the newer TickTockVQA benchmark~\cite{choi2026} is an input-scale artefact: evaluated on
+whole images it scores 20.5\%, and with an off-the-shelf clock detector it scores 72.6\%, well above the
+best fine-tuned vision-language model (46.2\%). (ii) Hand swaps, the failure the original authors
+highlight, are only 6.8\% of the model's errors; together with hour-boundary errors, consistency
+violations cap the possible gain at 4.7 points. Re-ranking the classifier with measured hand angles can
+add up to 7.6 points, but only if both hands are measured to about $2^\circ$; our measured evidence does not
+reach that bar, so the gain is not realised. (iii) We build a fully algorithmic reader that computes the
+time from measured hand angles with no learned classifier. A controlled study shows that such a reader is
+limited by geometry (dial orientation, hub position and tilt), not by image quality, and geometric fixes
+derived from that study (ellipse rectification, orientation from the dial's 12-fold symmetry, pivot
+estimation from the hands, pie-slice hand evidence) raise its accuracy from 12.2\% to \geoAll\% on
+4,470 benchmark images, about four times the prior geometric baseline. On clean, frontal clocks it
+reaches 49--51\% with no model weights, and a single-hypothesis variant runs three times faster than the
+network on one CPU thread. The learned model remains far stronger overall,
+but the geometric reader is interpretable, cheap, and still improving.
+\end{abstract}
+
+% =====================================================================================================
+\section{Introduction and Motivation}
+
+Reading an analog clock in an unconstrained image is a fine-grained spatial task that remains difficult
+for dedicated models and modern vision-language models (VLMs) alike. Yang \etal~\cite{yang2022} showed
+that a model trained only on synthetic clocks and pseudo-labelled time-lapse videos can read real clocks
+with about 80\% accuracy. A failure case the authors highlight is confusion between the hour and minute
+hands: a clock showing 10:31 is read as 6:51. A human resolves this by checking the hour hand against the
+minute hand (at 6:51 the hour hand would sit near 7, not 6), and the authors state that the model is
+``not yet able to reason to this level.''
+
+This dependency is deterministic. The minute hand moves $6^\circ$ per minute and the hour hand
+$0.5^\circ$ per minute, so the hour hand's position within an hour must agree with the minute hand.
+Later work addresses hand confusion only for VLMs, through swap-based preference optimisation on the
+TickTockVQA dataset~\cite{choi2026} or state-aware training~\cite{hu2026}. In water-meter reading,
+modelling how one pointer constrains another raised accuracy from 29.1\% to 89.8\%~\cite{zhang2025},
+which suggested that the same structure could be exploited for clocks.
+
+Our proposal set out to (1) reproduce the base model and diagnose its errors, (2) enforce hand
+consistency on it geometrically, (3) explain its unexpectedly low accuracy on TickTockVQA, and (4) build a
+fully algorithmic reader that measures hand angles and computes the time. This report delivers all four.
+The overall story is that the neural model is far stronger in the wild, that its weaknesses are
+measurable and partly geometric, and that a geometric reader, although weaker, improves substantially
+when its specific geometric weaknesses are diagnosed and fixed, with clear remaining room to improve.
+
+\paragraph{Contributions.}
+\begin{itemize}\setlength\itemsep{1pt}
+\item A reproduction of the released model on current libraries, a per-image error taxonomy, and evidence
+that benchmark labels disagree at the $\pm1$-minute level that the benchmark scores (Sec.~\ref{sec:repro}).
+\item An explanation of the 18.54\% TickTockVQA result as an input-scale artefact (Sec.~\ref{sec:ttvqa}).
+\item A decode-time hour--minute consistency check and a quantitative requirement on the hand
+measurements it needs (Sec.~\ref{sec:h2}).
+\item An algorithmic clock reader, a controlled diagnosis of what limits it, and the geometric
+improvements that the diagnosis motivated (Secs.~\ref{sec:reader}--\ref{sec:geoexp}).
+\end{itemize}
+
+% =====================================================================================================
+\section{Summary of the Base Paper and Related Work}
+
+\emph{It's About Time} (CVPR 2022)~\cite{yang2022} reads clocks in three stages: an off-the-shelf detector
+(CBNetV2~\cite{liang2022}) crops the clock with 20\% context, a spatial transformer network
+(STN)~\cite{jaderberg2015} predicts a homography that makes the dial fronto-parallel, and a
+ResNet-50~\cite{he2016} classifies the rectified clock into one of 720 times. Training starts on
+SynClock, a procedural generator of synthetic clocks, and continues with pseudo-labels on time-lapse
+videos. The paper reports 80.4\%, 77.3\% and 79.0\% top-1 accuracy (minute within $\pm1$) on clock subsets
+of COCO~\cite{lin2014}, OpenImages~\cite{kuznetsova2020} and \emph{The Clock} (2010) movie frames. Two
+appendix results shaped our plan: regression formulations failed to train, so consistency is best
+imposed at decoding time rather than through a new loss; and a classical Sobel + Hough reader~\cite{hossam2017}
+scored only 9.7 / 7.7 / 8.2\%.
+
+\textbf{TickTockVQA}~\cite{choi2026} is a 12,483-image human-annotated benchmark whose 5,247-image test
+split is drawn from the same three sources, re-annotated and enlarged, without bounding boxes. Its
+authors fine-tune VLMs with direct preference optimisation using hand-swapped times as negatives and
+report 46.22\% full-time accuracy (hour exact, minute within $\pm2$) for Llama-3.2-11B; they report
+18.54\% for \emph{It's About Time}. \textbf{State Beyond Appearance}~\cite{hu2026} treats dial reading as
+recovering a latent state under appearance nuisances and evaluates on controlled synthetic ladders, which
+inspired our SynClock difficulty ladder. The \textbf{meter-reading} literature rectifies dials with learned
+warps~\cite{shu2023} or fitted contours~\cite{xiao2024,long2025}, using direct least-squares ellipse
+fitting~\cite{fitzgibbon1999}, and locates the pointer's rotation centre from intersecting scale
+lines~\cite{zhuo2020}; Zhuo \etal note explicitly that the visual dial centre need not be the pivot.
+
+% =====================================================================================================
+\section{Problem Statement and Hypotheses}
+
+Given an image containing an analog clock, the task is to predict the hour and minute. The proposal
+stated three hypotheses; we report their outcomes here and the evidence in later sections.
+\begin{itemize}\setlength\itemsep{1pt}
+\item \textbf{H1.} A substantial share of the base model's errors are hand swaps. \emph{Not supported as
+worded}: swaps are 6.8\% of errors (1.7 points). Hour-boundary errors, a second consistency violation, add
+2.3 points.
+\item \textbf{H2.} Checking predictions against measured hand angles reduces these errors without
+retraining. \emph{Supported only conditionally}: with hand angles accurate to $\sim2^\circ$ the check adds
+up to 7.6 points, but our measured hand evidence is not accurate enough and the realised gain is
+within $\pm0.5$ points.
+\item \textbf{H3.} On clear, frontal, upright clocks a purely algorithmic reader matches the classifier.
+\emph{Supported on clean synthetic clocks} (94.0\% vs.\ 100.0\% for the classifier, which was trained on this generator) \emph{but not on real
+frontal clocks} (\geoFrontal\% vs.\ \clsFrontal\%); the decline is explained by geometry rather than by
+image quality.
+\end{itemize}
+
+% =====================================================================================================
+\section{Reproduction and Error Diagnosis}\label{sec:repro}
+
+\paragraph{Setup.} We run the released checkpoint (\texttt{full+++}) with the paper's own detector boxes
+on COCO (1,911 images), OpenImages (1,317) and Clock Movies (1,242 of 1,243; one file name is invalid on
+Windows). The 2021 code needed small fixes to run on current libraries and CPUs (device mapping,
+deprecated arguments, a missing BGR$\rightarrow$RGB conversion); all are documented in the code package.
+
+\paragraph{Results.} Table~\ref{tab:repro} shows a consistent 3--4 point gap to the paper. Rebuilding the
+original 2021 software stack (PyTorch~1.9, Kornia~0.5) reproduces our numbers, not the paper's: the two
+stacks agree on 98\% of individual predictions. The gap is therefore not a software effect; the paper does
+not state which checkpoint was released.
+
+\begin{table}[t]\centering\small
+\caption{Top-1 accuracy (\%) of the released model, minute within $\pm1$.}\label{tab:repro}
+\begin{tabular}{lccc}\toprule
+& COCO & OpenImages & Clock Movies\\\midrule
+Paper, Table 3~\cite{yang2022} & 80.4 & 77.3 & 79.0\\
+Ours, PyTorch 2.14 & 77.1 & 73.7 & 75.0\\
+Ours, PyTorch 1.9 & 76.9 & 74.1 & 74.4\\\bottomrule
+\end{tabular}\end{table}
+
+\paragraph{Error taxonomy.} Each error is classified by the transformation of the true time that it
+matches within 3 minutes (Fig.~\ref{fig:taxonomy}). Of 1,095 errors on 4,470 images, near misses
+(2--3 minutes) are the largest single group. Pure hand swaps are only 6.8\% of errors, so forgiving them
+raises accuracy by just 1.7 points; this is the same size as the swap gap that TickTockVQA reports for
+VLMs (2--2.6 points). ``Hour off by one'' errors (minute correct, hour wrong by one) add 2.3 points, and
+half of them occur within 10 minutes of the hour (35\% expected by chance), exactly when the hour hand
+sits near a numeral boundary. Both error types violate hour--minute consistency, so a perfect consistency
+check could recover at most 4.7 points. A data detail is worth noting: SynClock labels minute 60 as
+minute 0 without incrementing the hour while drawing the hands at the next hour, so about 1.6\% of the
+synthetic training labels are one hour off.
+
+\begin{figure}[t]\centering
+\includegraphics[width=\linewidth]{figures/fig_taxonomy.pdf}
+\caption{Error types of the released model (\% of images per benchmark).}\label{fig:taxonomy}
+\end{figure}
+
+\paragraph{Label noise.} The same images appear in TickTockVQA, which lets us compare two independent
+annotations (Table~\ref{tab:labels}). Clock Movies and OpenImages agree almost perfectly, but COCO labels
+agree exactly in only 57\% of images, and 5.9\% differ by more than five minutes. Figure~\ref{fig:noise}
+shows an example where the base label is wrong and the model is right. Because the benchmark scores a
+$\pm1$-minute window, accuracy differences below about one point should not be over-interpreted.
+
+\begin{table}[t]\centering\small
+\caption{Agreement between base-paper and TickTockVQA labels on shared images.}\label{tab:labels}
+\begin{tabular}{lcccc}\toprule
+Source & $n$ & identical & $\le1$ min & $>5$ min\\\midrule
+Clock Movies & 1,243 & 99.8 & 99.8 & 0.2\\
+OpenImages & 1,271 & 95.8 & 97.4 & 1.6\\
+COCO & 1,648 & 57.0 & 88.4 & 5.9\\\bottomrule
+\end{tabular}\end{table}
+
+\begin{figure}[t]\centering
+\includegraphics[width=0.42\linewidth]{figures/fig_label_noise.pdf}
+\caption{COCO 000000014412: the base label is 6:06, TickTockVQA says 6:26, and the model reads 6:25.}\label{fig:noise}
+\end{figure}
+
+\subsection{Why 18.54\% on TickTockVQA?}\label{sec:ttvqa}
+
+We suspected input scale: the model expects a tight crop, while TickTockVQA provides whole images. We
+evaluate the released model on all 5,247 test images in three input modes, scored with TickTockVQA's
+protocol (Table~\ref{tab:ttvqa}, Fig.~\ref{fig:ttvqa}). Whole-image input reproduces the reported result
+(20.5\% vs.\ 18.54\%, mean absolute error 135.1 vs.\ 135.15 minutes), which validates our evaluation.
+Adding a standard COCO-pretrained Faster R-CNN~\cite{ren2015} clock detector and the paper's 20\% context
+raises accuracy to 72.6\%, 26 points above the best fine-tuned VLM. Because that detector was trained on
+COCO, we also report the two sources it has never seen: OpenImages 66.6\% and Clock Movies 74.6\%. With
+crops, the remaining weak categories are wristwatches (35.3\%), partially visible clocks (47.9\%) and
+mirrored clocks (25.0\%, $n=12$).
+
+\begin{table}[t]\centering\small
+\caption{\emph{It's About Time} on the TickTockVQA test split (5,247 images). Full-time = hour exact and
+minute within $\pm2$; MAE in minutes.}\label{tab:ttvqa}
+\begin{tabular}{lccc}\toprule
+Input & Full-time & Hour & MAE\\\midrule
+Reported in~\cite{choi2026} & 18.54 & 28.95 & 135.15\\
+Whole image (ours) & 20.5 & 28.9 & 135.1\\
+Detector crop (ours) & \textbf{72.6} & 77.5 & 35.8\\
+Base-paper boxes, 4,162 shared & 78.2 & 82.3 & 27.9\\\midrule
+Best fine-tuned VLM~\cite{choi2026} & 46.22 & 56.41 & 61.93\\\bottomrule
+\end{tabular}\end{table}
+
+\begin{figure}[t]\centering
+\includegraphics[width=\linewidth]{figures/fig_ticktock.pdf}
+\caption{TickTockVQA full-time accuracy. The 2022 specialist model is competitive once it receives the
+input it was designed for.}\label{fig:ttvqa}
+\end{figure}
+
+% =====================================================================================================
+\section{Consistency Enforcement on the Learned Model}\label{sec:h2}
+
+\paragraph{Method.} Each candidate time $t$ (minutes, 0--719) implies two hand angles, $\theta_h = t/2$
+and $\theta_m = 6\,(t \bmod 60)$. The geometric front end of Section~\ref{sec:reader} produces, for each
+image, a hand-evidence profile $E(\theta)$ over directions. We re-score the classifier's log-probabilities
+within its top-$k$ candidates,
+\begin{equation}
+s(t) = \log p(t) + \lambda\,[E(\theta_h) + E(\theta_m)] + \mu\,[E(\theta_m) - E(\theta_h)],
+\end{equation}
+where the $\mu$ term encodes that the minute hand is the longer one, which is what separates $t$ from its
+hand-swapped twin. A ``targeted'' variant only lets the evidence choose between the classifier's top
+answer and its consistency twins (swapped hands, $\pm1$ hour). All hyper-parameters are tuned on COCO and
+applied unchanged to OpenImages and Clock Movies.
+
+\paragraph{Results.} With measured evidence the re-ranking does not help on held-out data
+(OpenImages 73.7$\rightarrow$73.9, Clock Movies 75.0$\rightarrow$74.5; the targeted variant changes
+at most 0.2 points). To understand why, we replace the measured evidence with simulated evidence at the
+true hand angles, with controlled angle noise, missed hands and spurious ridges
+(Fig.~\ref{fig:sens}). With both hands measured to within $2^\circ$, consistency enforcement adds
+\textbf{+7.4 to +7.6 points}, enough to lift the released model from 74.3\% to 81.9\% on the held-out sets,
+above the paper's own numbers, without retraining. The gain falls to +1.5--2.7 points when 60\% of hands are
+missed and disappears at $10^\circ$ noise. Our front end finds both true hands in only \geoBoth\% of images
+and produces spurious ridges, which explains the null result. Combining at the level of decoded times does
+not help either: the algorithmic reader is right where the classifier is wrong on only 109 images (2.4
+points), against 1,829 images the other way round. Its consensus support separates its correct from
+incorrect readings nearly as well as the classifier's confidence does (AUC 0.79 vs.\ 0.81), yet the best
+switching rule tuned on COCO changes held-out accuracy by at most 0.2 points: the two readers fail on
+largely the same images. The requirement for a positive result is
+precise: per-hand recall of at least 70\% at $5^\circ$ accuracy.
+
+\begin{figure}[t]\centering
+\includegraphics[width=0.92\linewidth]{figures/fig_sensitivity.pdf}
+\caption{H2 gain on held-out benchmarks vs.\ quality of the hand evidence (simulated).}\label{fig:sens}
+\end{figure}
+
+% =====================================================================================================
+\section{Algorithmic Clock Reader}\label{sec:reader}
+
+The reader never uses the 720-way classifier: learned or classical components only locate and rectify
+the dial, and the time is computed from measured hand angles (Fig.~\ref{fig:pipeline}).
+
+\begin{figure*}[t]\centering
+\includegraphics[width=\linewidth]{figures/fig_pipeline.pdf}
+\caption{The algorithmic reader on a real frame. (a) Detector crop and fitted rim ellipse. (b) Rectified
+dial with the estimated pivot, hand candidates (grey) and decoded hour (red) and minute (blue) hands.
+(c) Thick-ray polar image (hub at top, rim at bottom); dashed lines bound the inner band where only hands
+live. (d) Pie-slice contrast excess over directions with the decoded hands (solid) and the true hands
+(dotted).}\label{fig:pipeline}
+\end{figure*}
+
+\begin{enumerate}\setlength\itemsep{2pt}
+\item \textbf{Locate and crop} the clock with a detector and 20\% context.
+\item \textbf{Rectify} by fitting ellipses to long edge contours with the direct least-squares method of
+Fitzgibbon \etal~\cite{fitzgibbon1999}, keeping the ellipse with the best edge support, and warping it to a
+circle with an affine map that preserves the up direction. Alternative dial models are the ellipse inscribed in the detector box (the
+localisation that produced the crop also defines the dial, which handles rectangular clocks), the base
+model's STN homography~\cite{yang2022}, and the raw crop.
+\item \textbf{Fit check by consensus}: a warp is not trusted blindly. The dial is read under every dial
+model and every wedge width (12 readings), and the time that the most readings agree on (within
+$\pm2$ minutes) is kept; ties are broken by reading quality, the weaker of the two chosen hands'
+peak-to-noise ratios minus a penalty on the consistency residual. A wrong rim (an inner ring taken for the
+rim, or a bezel taken for the dial) produces a reading that the other hypotheses do not share. No labels
+or learned weights are used. Because the STN is itself a network, we also report a \emph{classical-only}
+variant without it.
+\item \textbf{Initial hub}: the point about which concentric structure (rim, bezel, tick ring) is
+sharpest, i.e.\ where the angle-averaged radial profile of the gradient magnitude peaks most strongly.
+\item \textbf{Thick-ray polar scan}: every $0.5^\circ$ a strip 4\% of the radius wide is cast from the hub
+over a hand-evidence field (CIE-Lab distance to the median dial colour), giving a polar image $P(r,\theta)$.
+\item \textbf{Pie-slice hand evidence}: for each direction, the mean evidence inside a wedge (widths $10^\circ$, $15^\circ$ and $20^\circ$ are all tried) over
+the inner band (0.12--0.45\,$R$, inside the numerals) is compared with the dial's typical wedge. Peaks of
+this excess are hand candidates; the excess in a middle band (0.50--0.72\,$R$), which only long hands
+reach, separates minute from hour hands. No unbroken hub-to-tip run is required, so gaps, ornate hands and
+small hub errors are tolerated.
+\item \textbf{Pivot from the hands}: lines fitted to the two strongest non-collinear hands are
+intersected and the hub moved there (up to three iterations), following the observation of Zhuo
+\etal~\cite{zhuo2020} that the visual centre need not be the pivot.
+\item \textbf{Orientation}: hour marks and numerals repeat every $30^\circ$ and minute ticks every
+$6^\circ$. The phase of the 12th Fourier harmonic of the outer-band angular profile gives the dial rotation
+modulo $30^\circ$, the 60th harmonic refines it modulo $6^\circ$, and an upright prior
+($|\text{rotation}|<15^\circ$) resolves the ambiguity. A $6^\circ$ rotation is a one-minute error.
+\item \textbf{Decode} with Algorithm~\ref{alg:readtime}, extended with a length prior (minute hand longer),
+a width prior, candidate strength, and a merge rule: two candidates closer than $12^\circ$ count as one
+hand, because a hand split into two ridges otherwise decodes as one of the 11 hand-overlap instants with
+zero residual (\emph{My Night at Maud's}, 11:44, was read as 8:44 before this rule).
+\end{enumerate}
+
+\begin{algorithm}[t]
+\caption{Reading the time from two hand angles $a_1, a_2$, in degrees clockwise from 12 on the rectified
+dial. Which hand is the hour hand is not assumed. $\mathrm{wrap}(x) = ((x+180) \bmod 360) - 180$, and
+$\tau$ is an ambiguity tolerance in degrees.}\label{alg:readtime}
+\begin{algorithmic}[1]\small
+\Function{ReadTime}{$a_1, a_2$}
+\For{each assignment $(\theta_H,\theta_M) \in \{(a_1,a_2),(a_2,a_1)\}$}
+\State $m \gets \theta_M/6$ \Comment{continuous minutes}
+\State $h \gets \mathrm{round}(\theta_H/30 - m/60) \bmod 12$
+\State $r \gets \mathrm{wrap}(\theta_H - (30h + m/2))$ \Comment{residual}
+\EndFor
+\State Keep the assignment with the smaller $|r|$; flag the reading as ambiguous if the two $|r|$ differ by less than $\tau$
+\State $t \gets \mathrm{round}(60h + m) \bmod 720$
+\State \Return hour $\lfloor t/60\rfloor$ (0 as 12), minute $t \bmod 60$, residual $r$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph{A limit of the consistency check.} The residual of a wrong assignment is at most $15^\circ$, so
+the check is only as good as the measured hour angle. \emph{Fox and His Friends} (5:36) illustrates this:
+the true angles $168^\circ$ and $216^\circ$ decode to 5:36 with zero residual, but the reader measured
+$221.6^\circ$ and $174.3^\circ$, about $6^\circ$ off each. With those angles the wrong assignment (7:29,
+residual $2.9^\circ$) fits better than the right one (5:36, $5.8^\circ$). The premise holds; the measurement
+did not meet the precision the premise requires. With the fit check, the STN-rectified version of the same
+dial gives more accurate angles and the reader returns 5:35.
+
+% =====================================================================================================
+\section{Experiments with the Algorithmic Reader}\label{sec:geoexp}
+
+\subsection{Synthetic ladder with ground truth}
+
+We extended SynClock to return the exact drawn hand angles and to switch features on level by level. With
+oracle rectification the first version of the reader scores 94.0\% on clean clocks, 84.7\% with second
+and alarm hands, 83.0\% with perspective, 66.7\% with shadows and random lines, and 65.7\% with blur, noise
+and down-scaling, measuring hands to a median $0.5^\circ$--$0.9^\circ$. The classifier, which was trained
+on this generator, scores 100.0\% on the same clean clocks and 97.0\% on the hardest level (Sec.~\ref{sec:clean}).
+
+\subsection{What limits an angle-based reader}
+
+Starting from clean clocks, we change one factor at a time (Fig.~\ref{fig:factors}). The first reader is
+robust to resolution (93\% at 64\,px), blur, thin hands, numerals and rectangular dials. It is fragile to
+\textbf{geometry}: a $10^\circ$ in-plane rotation drops it to 3\%, a hub offset of 3\% / 7\% of the radius
+to 77\% / 36\%, and an unrectified $50^\circ$ tilt to 23\%. A hub offset $d$ shifts a measured angle by about
+$d/r$ radians at radius $r$, and every $6^\circ$ of angle is a minute. The final reader recovers rotation
+($3\% \rightarrow 67\%$), large hub errors ($5\% \rightarrow 31\%$) and heavy noise ($45\% \rightarrow 84\%$),
+at a cost of about 6 points on perfect clean clocks and some sensitivity to clutter inside the wider wedges
+(shadows, random lines).
+
+\begin{figure}[t]\centering
+\includegraphics[width=\linewidth]{figures/fig_factors.pdf}
+\caption{One factor at a time on SynClock: first reader vs.\ final reader (150 clocks per bar).}\label{fig:factors}
+\end{figure}
+
+\subsection{Real benchmarks}
+
+Figure~\ref{fig:ablation} shows how each geometric change, motivated by the factor study and by the angle
+gallery, raises accuracy on all 4,470 benchmark images, from 12.2\% to \geoAll\% (COCO \geoCOCO\%,
+OpenImages \geoOI\%, Clock Movies \geoCM\%), about four times the 9.7 / 7.7 / 8.2\% of the classical
+baseline reported by Yang \etal. The fit check adds 5.4 points and consensus over wedge widths a
+further 2.9; without the STN hypothesis (classical-only) the reader scores 36.0\%. The pie-slice width matters (Fig.~\ref{fig:wedge}): wider slices are more robust up
+to about $15$--$20^\circ$, after which neighbouring structure leaks in. Both true hands are now among the
+candidates in \geoBoth\% of images (24.7\% before the geometric fixes), and when they are, the time is correct
+74\% of the time. When both chosen hands are near the truth, the median angle error is $1.3^\circ$ (hour)
+and $3.2^\circ$ (minute); the two errors are uncorrelated ($r=-0.15$), so the residual error is local
+(pivot and rectification), not a global rotation. Accuracy no longer depends on crop size (32--42\% in
+every size bin, including crops under 64\,px), but it depends strongly on dial tilt and clock type
+(Fig.~\ref{fig:strata}): \geoFrontal\% on frontal dials, 13.0\% on strongly tilted ones, and 11.3\% on
+wristwatches (metallic hands, glare, sub-dials). Widening the time tolerance helps little (42.9\% at
+$\pm5$ minutes, 58.2\% at $\pm60$), because most remaining errors are gross.
+
+\begin{figure}[t]\centering
+\includegraphics[width=\linewidth]{figures/fig_ablation.pdf}
+\caption{Cumulative effect of the geometric improvements (all benchmark images).}\label{fig:ablation}
+\end{figure}
+
+\begin{figure}[t]\centering
+\includegraphics[width=0.62\linewidth]{figures/fig_wedge.pdf}
+\caption{Pie-slice width (selected on COCO).}\label{fig:wedge}
+\end{figure}
+
+\begin{figure}[t]\centering
+\includegraphics[width=\linewidth]{figures/fig_strata.pdf}
+\caption{Accuracy by dial tilt (rim minor/major axis ratio) and clock type.}\label{fig:strata}
+\end{figure}
+
+\begin{figure*}[t]\centering
+\includegraphics[width=\linewidth]{figures/fig_qualitative.pdf}
+\caption{Angle-gallery examples (final reader): input crop and the chosen rectified dial with decoded hour
+(red), minute (blue) and true (green) hands. \emph{Maud's} (split hand, fixed by the merge rule), a
+rectangular dial, \emph{Creepshow} (an over-cropped rim fit, rejected by the fit check), and \emph{Fox}
+(fixed once the angles are accurate) are read correctly; nearly overlapping ornate hands (\emph{Miracle on
+34th Street}) and a low-resolution ornate tower clock (\emph{Army of Shadows}) still fail.}\label{fig:qual}
+\end{figure*}
+
+\subsection{Choosing among hypotheses}
+
+The fit check turns the reader into a hypothesis generator plus a selector, and the two can be studied
+separately (Table~\ref{tab:select}). With four dial models and three wedge widths, at least one of the 12
+readings is correct for 59.0\% of images: the hands are measured correctly far more often than they are
+selected. Picking the highest-quality reading gives 35.5\%, voting for the time most readings agree on gives
+37.0\% without any learned parameters, and a logistic regression on reading features (peak-to-noise ratios,
+residual, consensus support, dial model and width; 14 weights trained on COCO only) gives 38.8\% overall and
+37.5\% on the held-out sets. Adding a second rim ellipse as a fifth dial model does not change the oracle and
+hurts the max-quality rule: each extra hypothesis is one more chance for a confident wrong reading. The
+selector, not the measurement, is now the largest gap.
+
+\begin{table}[t]\centering\small
+\caption{Selecting among 12 readings (4 dial models $\times$ 3 wedge widths). Learned weights are fitted on
+COCO; held-out = OpenImages + Clock Movies.}\label{tab:select}
+\begin{tabular}{lccc}\toprule
+Selection rule & COCO & Held-out & All\\\midrule
+First dial model, $15^\circ$ (no fit check) & 30.8 & 28.0 & 29.2\\
+Max quality & 37.1 & 34.3 & 35.5\\
+Consensus (final) & \textbf{39.2} & \textbf{35.4} & \textbf{37.0}\\
+Learned selector (COCO-trained) & 40.6 & 37.5 & 38.8\\\midrule
+Oracle (any reading correct) & 61.3 & 57.3 & 59.0\\\bottomrule
+\end{tabular}\end{table}
+
+\subsection{Clean scenes and compute}\label{sec:clean}
+
+An algorithmic reader is attractive where the scene is controlled and compute is scarce, e.g.\ an edge
+device facing a known wall clock. We define a clean subset automatically (frontal rim fit with axis ratio
+$\ge0.9$, crop $\ge100$\,px, not mirrored or partial and not a wristwatch per TickTockVQA attributes;
+$n=\cleanN$). On it the geometric reader scores \cleanGeo\% and the classifier \cleanCls\%. On clean scenes the first dial model (the
+rim ellipse) is almost always the right one, so the fit check can be skipped at little cost (49.1\% vs.\
+50.9\%; classical-only consensus 51.2\%): the single-hypothesis reader has no learned parameters and runs in
+\msGeo\,ms per image on one CPU thread (Python, unoptimised), against \msClsCPU\,ms for the STN + ResNet-50
+classifier on the same thread (\msClsGPU\,ms on a GPU) and about 190\,MB of weights. The full consensus
+reader (12 readings) takes 403\,ms. Table~\ref{tab:compute} summarises the comparison: the network is far more accurate, while
+the geometric reader is smaller, GPU-free, and faster on a CPU.
+
+\begin{table}[t]\centering\small
+\caption{Accuracy and cost. Latency per image, batch size 1, detector excluded.}\label{tab:compute}
+\begin{tabular}{lcc}\toprule
+& Geometric (ours) & STN + ResNet-50~\cite{yang2022}\\\midrule
+Parameters & 0 & 48.5\,M\\
+Latency, 1 CPU thread & \msGeo\,ms (403 consensus) & \msClsCPU\,ms\\
+Latency, GPU & -- & \msClsGPU\,ms\\
+Clean SynClock & 94.0\% & 100.0\%\\
+Clean real subset & 49.1\% (50.9 consensus) & \cleanCls\%\\
+All benchmarks & \geoAll\% & 75.5\%\\\bottomrule
+\end{tabular}\end{table}
+
+% =====================================================================================================
+\section{Discussion and Limitations}
+
+\paragraph{What the geometry tells us.} Our analyses point the same way from three directions. The
+classifier's consistency errors are real but small (4.7 points at most), the consistency check works only
+with $\sim2^\circ$ hand angles, and the algorithmic reader is limited by orientation, pivot and tilt, which
+all corrupt exactly those angles. Every improvement we obtained came from fixing geometry rather than from
+better pixel-level features. This suggests that the most valuable next step for both systems is a more
+accurate geometric front end: a perspective-aware rectification that recovers the projected centre, a
+learned or keypoint-based pivot and 12 o'clock detector, and hand segmentation robust to metallic glare.
+
+\paragraph{Room to improve.} The algorithmic reader went from 12.2\% to \geoAll\% through targeted, explainable
+changes, each tied to a measured failure mode, and it is right on 109 images where the classifier is wrong.
+A neural network is clearly the better reader in the wild, but the geometric reader is interpretable
+(every reading comes with angles and a residual), needs no training data, and is cheap enough for edge
+deployment in controlled scenes.
+
+\paragraph{Limitations.} Benchmark labels are noisy at the $\pm1$-minute level that is scored. The
+ellipse front end assumes a roughly upright dial: rotations beyond $15^\circ$ and strongly tilted dials
+are not handled. The COCO-trained detector may have seen COCO test images. Hyper-parameters of the reader
+(wedge width, bands) were chosen on COCO and the synthetic ladder. We did not evaluate on dedicated
+pointer-meter benchmarks~\cite{shu2023}, whose single pointers and scale ranges differ from clocks.
+
+% =====================================================================================================
+\section{Conclusion}
+
+We reproduced \emph{It's About Time}, showed that its low TickTockVQA score is an input-scale artefact
+(20.5\% $\rightarrow$ 72.6\% with a detector), quantified how much hour--minute consistency can contribute
+(up to 4.7 points of errors; up to 7.6 points of re-ranking gain given $2^\circ$ hand angles), and built an
+algorithmic reader whose accuracy we raised to about four times the classical baseline by diagnosing and
+fixing its geometric weaknesses. The learned model remains far superior overall, but the geometric approach still
+has clear, measurable room to improve.
+
+{\small
+\begin{thebibliography}{99}\setlength\itemsep{1pt}
+\bibitem{choi2026} Jaeha Choi, Jin Won Lee, Siwoo You, and Jangho Lee. It's time to get it right: Improving analog clock reading and clock-hand spatial reasoning in vision-language models. In \emph{CVPR Findings}, 2026.
+\bibitem{fitzgibbon1999} Andrew Fitzgibbon, Maurizio Pilu, and Robert B. Fisher. Direct least square fitting of ellipses. \emph{IEEE TPAMI}, 21(5):476--480, 1999.
+\bibitem{he2016} Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun. Deep residual learning for image recognition. In \emph{CVPR}, 2016.
+\bibitem{hossam2017} Bassel Hossam. clockreader. \url{https://github.com/basselhossam/clockreader}, 2017.
+\bibitem{hu2026} Yuanze Hu, Gen Li, Yuqin Lan, Qingchen Yu, Zhichao Yang, Junwei Jing, Zhaoxin Fan, and Xiaotie Deng. State beyond appearance: Diagnosing and improving state consistency in dial-based measurement reading. \emph{arXiv preprint arXiv:2604.26614}, 2026.
+\bibitem{jaderberg2015} Max Jaderberg, Karen Simonyan, Andrew Zisserman, and Koray Kavukcuoglu. Spatial transformer networks. In \emph{NeurIPS}, 2015.
+\bibitem{kuznetsova2020} Alina Kuznetsova \etal. The Open Images dataset V4. \emph{IJCV}, 128:1956--1981, 2020.
+\bibitem{liang2022} Tingting Liang \etal. CBNet: A composite backbone network architecture for object detection. \emph{IEEE Transactions on Image Processing}, 31, 2022.
+\bibitem{lin2014} Tsung-Yi Lin \etal. Microsoft COCO: Common objects in context. In \emph{ECCV}, 2014.
+\bibitem{long2025} Guofan Long, Xiangchun Liu, and Wei Song. Detection and recognition methods for pointer meters under interference conditions with improved ellipse fitting methods. \emph{IEEE Transactions on Instrumentation and Measurement}, 74:5000818, 2025.
+\bibitem{ren2015} Shaoqing Ren, Kaiming He, Ross Girshick, and Jian Sun. Faster R-CNN: Towards real-time object detection with region proposal networks. In \emph{NeurIPS}, 2015.
+\bibitem{shu2023} Yan Shu, Shaohui Liu, Honglei Xu, and Feng Jiang. Read pointer meters based on a human-like alignment and recognition algorithm. \emph{arXiv preprint arXiv:2302.14323}, 2023.
+\bibitem{xiao2024} Xiao Xiao, Donghua Hu, Kun Yan, and Hsiao-Chun Wu. Novel robust perspective rectification for automatic circular-meter reading. \emph{IEEE Sensors Journal}, 24(19):29723--29736, 2024.
+\bibitem{yang2022} Charig Yang, Weidi Xie, and Andrew Zisserman. It's about time: Analog clock reading in the wild. In \emph{CVPR}, 2022.
+\bibitem{zhang2025} Jiaxin Zhang, Daizhen Jia, Chongyu Liu, Dezhi Peng, Bangdong Chen, Xue Gao, and Lianwen Jin. Toward accurate readings of water meters by eliminating transition error: New dataset and effective solution. \emph{IEEE Transactions on Instrumentation and Measurement}, 74:5013611, 2025.
+\bibitem{zhuo2020} Hai-Bo Zhuo, Fu-Zhong Bai, and Yong-Xiang Xu. Machine vision detection of pointer features in images of analog meter displays. \emph{Metrology and Measurement Systems}, 27(4):589--599, 2020.
+\end{thebibliography}
+}
+\end{document}

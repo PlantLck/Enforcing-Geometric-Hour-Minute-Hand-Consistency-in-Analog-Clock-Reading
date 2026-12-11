@@ -1,0 +1,22 @@
+# Evaluation datasets (from the authors' Google Drive; large, not redistributable)
+data/coco/
+data/openimg/
+data/ClockMovies/
+data/timelapse_labels.txt
+data/ticktockvqa/
+
+# Generated outputs
+results/
+results_legacy/
+results_*/
+
+# Environments and caches
+.venv*/
+__pycache__/
+*.pyc
+
+# Build output
+dist/
+
+# Model weights (python src/download_data.py --weights)
+models/*.pth

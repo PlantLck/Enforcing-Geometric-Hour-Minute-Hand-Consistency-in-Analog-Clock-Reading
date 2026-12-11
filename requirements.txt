@@ -1,0 +1,16 @@
+# Everything except PyTorch. Install PyTorch first (see README, step 2), then:
+#   python -m pip install -r requirements.txt
+# Exact versions the results were produced with (Python 3.14.4, Windows 10, CUDA 12.6).
+# For a fully pinned install including torch==2.14.1 / torchvision==0.29.1 (CUDA 12.6 wheels),
+# use requirements-lock-cu126.txt instead.
+einops==0.8.2
+kornia==0.9.2
+matplotlib==3.11.2
+natsort==8.4.0
+numpy==2.4.4
+opencv-python-headless==5.1.0.95
+pandas==3.0.2
+pyarrow==26.0.1
+scikit-learn==1.8.0
+scipy==1.17.1
+tensorboardX==2.6.5
