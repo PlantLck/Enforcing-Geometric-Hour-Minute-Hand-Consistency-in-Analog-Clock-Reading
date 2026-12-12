@@ -7,8 +7,7 @@ Andrew Zisserman, CVPR 2022): [paper](https://arxiv.org/abs/2111.09162) ·
 [original code](https://github.com/charigyang/itsabouttime) ·
 [teaser video](https://youtu.be/cbiMACA6dRc). We
 
-1. reproduce the released It's About Time model on its three benchmarks (COCO, OpenImages, Clock Movies),
-   on current libraries and on the 2021-era library versions;
+1. reproduce the released It's About Time model on its three benchmarks (COCO, OpenImages, Clock Movies);
 2. re-evaluate it on TickTockVQA (Choi et al., CVPR Findings 2026) and show that the 18.54% reported
    there is an input-scale effect (72.6% with an off-the-shelf detector crop);
 3. study its errors (hand swaps, hour off by one, mirrored and rotated readings), test hour–minute
@@ -18,12 +17,12 @@ Andrew Zisserman, CVPR 2022): [paper](https://arxiv.org/abs/2111.09162) ·
    and a fit check over several dial models. It reaches 37.0% top-1 (±1 min) on the real benchmarks,
    up from 8–10% for the geometric baseline in the base paper.
 
-The numbers are in [RESULTS.md](RESULTS.md), and the report and slides are in [report/](report/).
+The numbers are in [RESULTS.md](RESULTS.md).
 
 The original authors' code is in `src/` and left as it was. Where a line had to change to run on current
 libraries, the original line is kept as a comment marked `# ORIGINAL:` with the replacement directly
-below it marked `# FIX:`. Everything we added is in new files. The original README is kept at
-[docs/ORIGINAL_README.md](docs/ORIGINAL_README.md).
+below it marked `# FIX:`. Everything we added is in new files. See the
+[original README](https://github.com/charigyang/itsabouttime#readme) for the authors' instructions.
 
 ---
 
@@ -33,16 +32,9 @@ The original repository listed only package names ("pytorch (used 1.9, any reaso
 work)"). We pin every version and recommend a virtual environment so that results can be reproduced
 exactly.
 
-**Tested setups**
-
-| Environment | Python | PyTorch | OS / GPU | Used for |
-|---|---|---|---|---|
-| main (`requirements.txt`) | 3.14.4 | 2.14.1 (CUDA 12.6) | Windows 10, RTX 3050 4 GB | all results |
-| legacy (`requirements-legacy.txt`) | 3.9 | 1.9.0 (CUDA 11.1) | same machine | check against 2021 libraries |
-
-The two environments agree on 98% of individual predictions. A GPU is optional: everything runs on
-the CPU, and the classifier evaluation only becomes slower. Linux and macOS should work, since all paths are
-relative and nothing is Windows-specific, but we have only tested on Windows.
+**Tested setup:** Python 3.14.4, PyTorch 2.14.1 (CUDA 12.6), Windows 10, RTX 3050 4 GB. A GPU is optional:
+everything runs on the CPU, and the classifier evaluation only becomes slower. Linux and macOS should work,
+since all paths are relative and nothing is Windows-specific, but we have only tested on Windows.
 
 **Step 1: create and activate a virtual environment** (from the repository root)
 
@@ -77,16 +69,6 @@ python -m pip install -r requirements.txt
 ```
 
 `requirements-lock-cu126.txt` pins everything, including the CUDA build of torch, in one file.
-
-**Optional: 2021-era environment.** This reproduces the original authors' library versions:
-Python 3.9, torch 1.9.0+cu111, kornia 0.5.11 and the rest pinned in the file.
-
-```bash
-python -m pip install uv
-python -m uv venv --python 3.9 .venv-torch19
-python -m uv pip install --python .venv-torch19/Scripts/python.exe -r requirements-legacy.txt   # Windows
-python -m uv pip install --python .venv-torch19/bin/python        -r requirements-legacy.txt    # Linux
-```
 
 ## 2. Weights and data
 
@@ -132,8 +114,9 @@ Rough times are for our machine (RTX 3050, 8-core CPU).
 | H2 sensitivity | `python run_h2_sensitivity.py` | gain vs. evidence quality | 2 min |
 | SynClock ladder | `python run_synclock.py --n 300 --rectify oracle --out_dir ../results/synclock_oracle` | reader on synthetic clocks | 5 min |
 | Single-factor sweep | `python run_factors.py --n 150` | one lever at a time | 10 min |
+| Rotation search | `python run_rotation.py` | classifier test-time rotation, numeral matching | 20 min (GPU) |
 | Clean subset, latency | `python run_efficiency.py` | clean scenes, ms per image, parameters | 10 min |
-| Figures | `python make_figures.py` | all report figures -> `report/figures/` | 1 min |
+| Figures | `python make_figures.py` | result figures -> `results/figures/` | 1 min |
 
 Useful options:
 - `run_geometric.py --limit 300` gives a quick run on a random subset of 300 images. Debug figures go to `<out_dir>/debug/`.
@@ -144,7 +127,6 @@ Useful options:
   individual parts of the reader (see RESULTS.md, "Levers").
 - `analyze.py --pred <predictions.csv>` gives the error taxonomy and gallery for any run.
 - `compare_runs.py --a <csv> --b <csv>` compares two runs image by image.
-- `../.venv-torch19/Scripts/python.exe eval_export.py --out_dir ../results_legacy` repeats the evaluation in the legacy environment.
 
 ## 5. Training (original code, unchanged)
 
@@ -170,11 +152,12 @@ src/                         original code (fixes marked # ORIGINAL: / # FIX:) p
   run_h2_sensitivity.py      H2 gain as a function of simulated hand-evidence quality
   run_geometric.py           the algorithmic reader on the real benchmarks
   analyze_geometric.py       failure stages, strata, angle gallery
+  run_rotation.py            rotation search (classifier test-time rotation, numeral matching)
   run_selection.py           fit-check selection rules
   run_synclock.py            reader on SynClock with ground-truth hand angles
   run_factors.py             single-factor sweep on synthetic clocks
   run_efficiency.py          clean subset, latency, parameters
-  make_figures.py            report figures
+  make_figures.py            result figures
   download_data.py           weights + TickTockVQA download
   check_setup.py             environment / data check
   clockread/                 the algorithmic reader as a package
@@ -190,9 +173,6 @@ src/                         original code (fixes marked # ORIGINAL: / # FIX:) p
 data/*_final.csv             annotation CSVs from the original repository (images not included)
 data/demo/                   demo crops from the original repository
 models/                      checkpoints (downloaded by download_data.py)
-report/                      LaTeX report, slides outline, figures
-analysis/ClockPredictions.xlsx   our first spreadsheet error analysis (3-minute buffer)
-docs/                        setup notes, findings, lab notebook, project plan, original README
 ```
 
 ## 7. Notes
@@ -214,7 +194,7 @@ evaluation images are the work of Charig Yang, Weidi Xie and Andrew Zisserman (V
 University of Oxford), released under the MIT licence. We thank them for making the code, weights and
 data public. TickTockVQA is by Jaeha Choi, Jin Won Lee, Siwoo You and Jangho Lee. The ellipse fit
 follows Fitzgibbon, Pilu and Fisher (1999). Estimating the pivot from the hands follows Zhuo et al. (2020).
-The full reference list is in the report.
+The full reference list is in the accompanying report.
 
 ## 9. Citation
 

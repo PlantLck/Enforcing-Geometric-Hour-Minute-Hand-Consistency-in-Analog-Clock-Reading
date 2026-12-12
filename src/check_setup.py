@@ -36,7 +36,7 @@ def report(level, msg):
 def main():
   print('Python', sys.version.split()[0])
   if sys.version_info < (3, 10):
-    report('WARN', 'Python < 3.10: use requirements-legacy.txt (Python 3.9, torch 1.9) or a newer Python')
+    report('WARN', 'Python < 3.10: the pinned versions need a newer Python (tested 3.14)')
 
   for mod, tested in TESTED.items():
     try:

@@ -2,7 +2,7 @@
 
 Run from inside src/:
     python analyze.py                                   # ../results/full+++/predictions.csv
-    python analyze.py --pred ../results_legacy/full+++/predictions.csv --buffer 3
+    python analyze.py --pred ../results/other_run/predictions.csv --buffer 3
 
 Writes to <predictions folder>/analysis/:
     per_image.csv                every image + minute values, transformed truths, error_type

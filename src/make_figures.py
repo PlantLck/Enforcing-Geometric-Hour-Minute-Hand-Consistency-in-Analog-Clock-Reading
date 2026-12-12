@@ -1,6 +1,6 @@
-"""Generate all report figures from the result CSVs (run from inside src/ after the experiments).
+"""Generate all result figures from the result CSVs (run from inside src/ after the experiments).
 
-    python make_figures.py                 # -> ../report/figures/*.pdf (+ .png for slides)
+    python make_figures.py                 # -> ../results/figures/*.pdf (+ .png)
 
 Figures
   fig_pipeline        algorithmic reader on one real image: crop + rim, rectified dial, polar image,
@@ -268,7 +268,7 @@ def main(args):
 
 if __name__ == '__main__':
   parser = ArgumentParser()
-  parser.add_argument('--out', type=str, default='../report/figures')
+  parser.add_argument('--out', type=str, default='../results/figures')
   parser.add_argument('--final_run', type=str, default='geometric')
   parser.add_argument('--example', type=str, default='3ae229f065cd207d.jpg')
   parser.add_argument('--qual', nargs='+', default=["My Night at Maud's 11.44 a.m.png",

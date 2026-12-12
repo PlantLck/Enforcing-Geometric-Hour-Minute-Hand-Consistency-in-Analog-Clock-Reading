@@ -27,7 +27,7 @@ Released checkpoint `full+++` (spatial transformer + ResNet-50, 720 classes), ru
 |---|---|---|---|
 | Paper, Table 3 | 80.4 | 77.3 | 79.0 |
 | Reproduction, PyTorch 2.14 (main environment) | **77.1** | **73.7** | **75.0** |
-| Reproduction, PyTorch 1.9 (2021-era libraries) | 76.9 | 74.1 | 74.4 |
+| Reproduction, PyTorch 1.9.0 / kornia 0.5.11 (2021-era libraries) | 76.9 | 74.1 | 74.4 |
 
 - The two library stacks agree on **98%** of individual predictions, so the 3–4 point gap to the paper
   is not a software-version effect. The paper does not say which checkpoint was released.
@@ -64,8 +64,7 @@ Each wrong prediction is compared with the transforms of the true time t (in min
 | Hour wrong (other) / Minute wrong | one component right | |
 | Other | none of the above | |
 
-The lookup table for every time is in `results/full+++/analysis/invert_table.csv` and in the
-`InvertTable` sheet of `analysis/ClockPredictions.xlsx`.
+The lookup table for every time is written to `results/full+++/analysis/invert_table.csv`.
 
 | Error type | COCO | OpenImages | Clock Movies | All (%) |
 |---|---|---|---|---|
@@ -95,30 +94,7 @@ Findings:
   at the next hour. About 1.6% of synthetic training labels are therefore one hour off. This may
   contribute to the hour-off-by-one errors.
 
-### 2.2 Our first spreadsheet analysis (`analysis/ClockPredictions.xlsx`)
-
-The spreadsheet was our first pass over the predictions, also with a 3-minute buffer. It covers COCO and
-OpenImages, and only 6 Clock Movies rows, because the early export had not yet decoded the mangled
-Clock Movies names. Sheets: `Predictions` (export), `InvertTable` (transforms for 0–719),
-`ErrorAnalysis` (per-image classification), `Pivots` (counts).
-
-| Error type | COCO | OpenImages | Total |
-|---|---|---|---|
-| Correct | 1,475 | 972 | 2,447 (75.8%) |
-| Near miss | 112 | 66 | 178 |
-| Hour only wrong | 82 | 93 | 175 |
-| Hands swapped | 64 | 38 | 102 |
-| Mirrored | 8 | 5 | 13 |
-| Vertical flip | 5 | 5 | 10 |
-| Upside down | 6 | 2 | 8 |
-| Other | 159 | 136 | 295 |
-
-The spreadsheet tests the types in a different order and puts every "minute right, hour wrong" case into
-one class, so its counts differ from §2.1 for swaps and hour errors. The conclusions are the same:
-swaps and flips are a small share of the errors, and hour-hand errors plus gross "other" errors dominate.
-`analyze.py` reproduces this analysis automatically for any `predictions.csv`.
-
-### 2.3 Label noise
+### 2.2 Label noise
 
 TickTockVQA re-annotates the same source images, so the two label sets can be compared directly:
 
@@ -285,6 +261,38 @@ With correct geometry the hands are measured to a median of 0.5° on clean clock
 every level. SynClock's random homographies include strong in-plane rotation, often more than 15°,
 which a circle fit cannot recover. This causes the collapse from level 2 without oracle rectification.
 
+### 5.5 Rotation search: finding 12 o'clock (`run_rotation.py`)
+
+Two further attempts at orientation that need no training.
+
+**Classifier.** The crop is rotated by several angles and each copy goes through the released STN + classifier.
+
+| Rule | COCO | OpenImages | Clock Movies | All |
+|---|---|---|---|---|
+| No rotation (baseline) | 77.2 | 73.7 | 75.0 | 75.6 |
+| Average probabilities over 0, ±10° | 76.9 | 74.7 | 76.1 | 76.0 |
+| Average probabilities over 0, ±10, ±20, ±30° | 73.5 | 73.5 | 77.1 | 74.5 |
+| Most confident angle, within ±30° | 61.2 | 61.6 | 67.3 | 63.0 |
+| Most confident angle, incl. ±90°, 180° | 46.5 | 47.0 | 49.1 | 47.4 |
+
+Averaging over ±10° gives +0.5 points, within label noise, so we do not claim a gain. Picking the most
+confident rotation is much worse: softmax confidence does not indicate which way is up.
+
+**Numeral matching (algorithmic reader).** Arabic and Roman numeral rings are rendered, and their edges are
+correlated with the dial's outer band at every rotation. The best match is taken as 12 o'clock.
+
+| Rotation source | All |
+|---|---|
+| None | 35.9 |
+| Dial symmetry (current reader) | **37.0** |
+| Numeral match within ±15°, always applied / only strong peaks | 34.2 / 37.0 |
+| Numeral match over ±180°, always applied / only strong peaks | 10.4 / 36.9 |
+| Best rotation within ±15° per image, chosen with the label (upper bound) | 43.2 |
+
+Numeral matching with a single rendered font does not improve on the symmetry estimate. A perfect
+rotation estimate could add at most about 6 points, and that bound is generous, because with 31 tries
+some readings are correct by chance. A learned numeral or keypoint detector is the untested next step.
+
 ## 6. Hour–minute consistency enforcement on the classifier (H2)
 
 Each candidate time t implies hand angles t/2 and 6·(t mod 60). The classifier's 720-way
@@ -340,7 +348,7 @@ reachable from the hypotheses the reader already produces.
 
 ## 8. Limitations
 
-- Benchmark labels are noisy at the ±1-minute level (§2.3), so differences under about 1 point are not
+- Benchmark labels are noisy at the ±1-minute level (§2.2), so differences under about 1 point are not
   meaningful.
 - The ellipse front end assumes a roughly upright, roughly circular dial. Strong in-plane rotation is
   not handled. Rectangular dials rely on the detector-box fallback.

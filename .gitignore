@@ -7,7 +7,6 @@ data/ticktockvqa/
 
 # Generated outputs
 results/
-results_legacy/
 results_*/
 
 # Environments and caches
@@ -20,3 +19,6 @@ dist/
 
 # Model weights (python src/download_data.py --weights)
 models/*.pth
+
+# Training logs
+logs/

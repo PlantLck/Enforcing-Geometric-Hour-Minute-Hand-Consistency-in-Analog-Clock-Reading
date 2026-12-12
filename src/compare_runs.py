@@ -1,7 +1,7 @@
-"""Compare two predictions.csv files (e.g. modern vs legacy library versions) image by image.
+"""Compare two predictions.csv files (e.g. two library versions) image by image.
 
 Run from inside src/:
-    python compare_runs.py --a ../results/full+++/predictions.csv --b ../results_legacy/full+++/predictions.csv
+    python compare_runs.py --a ../results/full+++/predictions.csv --b ../results_other/full+++/predictions.csv
 
 Prints agreement and accuracy per dataset and writes <out> (default ../results/compare_runs.csv)
 with every image whose predicted_time differs between the two runs.
@@ -52,6 +52,6 @@ def main(args):
 if __name__ == '__main__':
   parser = ArgumentParser()
   parser.add_argument('--a', type=str, default='../results/full+++/predictions.csv')
-  parser.add_argument('--b', type=str, default='../results_legacy/full+++/predictions.csv')
+  parser.add_argument('--b', type=str, default='../results_other/full+++/predictions.csv')
   parser.add_argument('--out', type=str, default='../results/compare_runs.csv')
   main(parser.parse_args())
